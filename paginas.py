@@ -60,6 +60,7 @@ input[type=checkbox]{width:auto}.linha{display:flex;gap:10px;flex-wrap:wrap;alig
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px 6px;border-bottom:1px solid var(--linha);vertical-align:top}th{font-size:.85rem;color:var(--mudo)}
 code,pre{background:var(--cartao);border:1px solid var(--linha);border-radius:8px;padding:2px 6px;font-size:.88rem}pre{padding:14px;overflow:auto}
 .pill{display:inline-block;border-radius:99px;padding:3px 12px;font-size:.82rem;border:1.5px solid var(--linha);text-decoration:none;margin:2px 0}a.pill:hover{border-color:var(--c)}footer{margin-top:40px;color:var(--mudo);font-size:.88rem}
+.pix{font:.78rem/1.4 ui-monospace,monospace;word-break:break-all}
 form.in{display:inline}.sr{position:absolute;left:-9999px}
 /* ---- imersivo: foto de fundo fixa, herói e folha de vidro */
 .fundo{position:fixed;inset:0;z-index:-2;background-color:#0b2b2a;background-position:center;background-size:cover;background-repeat:no-repeat}
@@ -127,7 +128,7 @@ def _erro(msg: str) -> str:
 
 # ------------------------------------------------------------------ raiz
 
-def home(repo_url: str, demo: bool, erro: str = "", nicho: str = nx.PADRAO) -> str:
+def home(repo_url: str, demo: bool, erro: str = "", nicho: str = nx.PADRAO, base: str = "") -> str:
     """Página de entrada de um nicho (`/` = clínica, `/<nicho>` os outros): todo o texto vem de nichos.json."""
     H = nx.NICHOS[nicho]["home"]
     return pagina(H["titulo"], f"""
@@ -143,8 +144,8 @@ def home(repo_url: str, demo: bool, erro: str = "", nicho: str = nx.PADRAO) -> s
 <button>Criar grátis</button></form>
 {f'<p><a href="/c/{H["demo_slug"]}">{H["demo"]}</a> (dados fictícios; agentes podem testar a API nela).</p>' if demo else ''}
 <footer>Código-fonte: <a href="{e(repo_url)}">{e(repo_url)}</a> · <a href="/privacidade">Privacidade</a></footer>""",
-        desc=H["desc"], nav='<a href="/docs">Para agentes</a><a href="/devs">Para devs</a><a href="/entrar">Entrar</a>', fundo=H["fundo"], modo="heroi",
-        heroi=(f'<span class="kicker">Grátis · código aberto (MIT)</span><h1>{H["h1"]}</h1><p>{H["p"]}</p>'
+        desc=H["desc"], nav='<a href="/docs">Para agentes</a><a href="/devs">Para devs</a><a href="/entrar">Entrar</a>', fundo=H["fundo"], modo="heroi", indexar=not erro, canonical=f"{base}/{'' if nicho == nx.PADRAO else nicho}" if base and not erro else "", extra_head="" if erro else '<meta name="robots" content="index, follow">',
+        heroi=(f'<span class="kicker">Grátis · código aberto (AGPL-3.0)</span><h1>{H["h1"]}</h1><p>{H["p"]}</p>'
                f'<div class="acoes"><a class="btn grande" href="#criar">{H["criar"]}</a>'
                + (f'<a class="btn grande sec" href="/c/{H["demo_slug"]}">Ver a demonstração</a>' if demo else "") + '</div>'))
 
@@ -178,8 +179,12 @@ def site_clinica(info: dict, base: str) -> str:
         onde = "".join(f"<div class='mudo'><b>{e(locais[i]['nome'])}</b>: {e(', '.join(t))}</div>" for i, t in semana.items() if i in locais)
         profs += (f"<div class='cartao'><b>{e(p['nome'])}</b><div class='mudo'>{e(p['especialidade'])} {('· ' + e(p['registro'])) if p['registro'] else ''}</div>"
                   f"<p>{e(p['bio'])}</p>{onde}</div>")
-    servs = "".join(f"<tr><td>{e(s['nome'])}</td><td>{s['duracao_min']} min</td><td>{e(brl(s['preco_centavos']))}</td>"
+    servs = "".join(f"<tr><td>{e(s['nome'])}</td><td>{s['duracao_min']} min</td><td>{_preco(s, c)}</td>"
                     f"<td><a href='/c/{e(c['slug'])}/agendar?servico={s['id']}'>Agendar</a></td></tr>" for s in info["servicos"])
+    a = c.get("assinatura")
+    if a:
+        servs += (f"<tr><td><b>{e(a.get('nome') or 'Assinatura')}</b></td><td>{int(a['por_semana'])}x por semana</td><td>{e(brl(a['preco_centavos']))}/mês</td>"
+                  f"<td><a href='/c/{e(c['slug'])}/conta'>Assinar</a></td></tr>")
     locs = "".join(f"<div class='cartao'><b>{e(l['nome'])}</b><div class='mudo'>{e(l['endereco'])} {e(l['cidade'])}</div></div>" for l in info["locais"])
     V = nx.vocab(c)
     return pagina(f"{c['nome']} — agende online", f"""<h2 style="margin-top:.2em">{e(V["profs"])}</h2><div class="grade">{profs or "<p class='mudo'>Em breve.</p>"}</div>
@@ -190,9 +195,53 @@ def site_clinica(info: dict, base: str) -> str:
         canonical=f"{base}/c/{c['slug']}" if c.get("indexavel") else "", indexar=bool(c.get("indexavel")),
         marca=c["nome"], home=f"/c/{c['slug']}",
         extra_head=f'<script type="application/ld+json">{ld}</script>',
-        nav=f'<a href="/c/{e(c["slug"])}/agendar">Agendar</a>', tema=nx.tema(c), fundo=fundo_de(c["slug"], c), modo="heroi",
+        nav=f'<a href="/c/{e(c["slug"])}/agendar">Agendar</a> <a href="/c/{e(c["slug"])}/conta">Minha conta</a>', tema=nx.tema(c), fundo=fundo_de(c["slug"], c), modo="heroi",
         heroi=(f'<span class="kicker">{e(c["cidade"]) if c["cidade"] else "Agende online"}</span><h1>{e(c["nome"])}</h1><p>{e(c["descricao"])}</p>'
                f'<div class="acoes"><a class="btn grande" href="/c/{e(c["slug"])}/agendar">{e(nx.vocab(c)["agendar"])}</a>' + (f'<a class="btn grande sec" href="https://wa.me/{e(_so_digitos(c["telefone"]))}">WhatsApp</a>' if _so_digitos(c["telefone"]) else "") + '</div>'))
+
+
+def _preco(s: dict, c: dict) -> str:
+    """Preço normal e, se a clínica tem janela de promoção, o promocional com os dias em que vale."""
+    if s.get("promo_centavos") is None or not c.get("promo_dias"):
+        return brl(s["preco_centavos"])
+    de, ate = c["promo_dias"].split("-")
+    return f"{brl(s['preco_centavos'])} <span class='pill'>{brl(s['promo_centavos'])} do dia {int(de)} ao {int(ate)}</span>"
+
+
+PAGAMENTO = {"pix_pendente": "Pix a pagar", "pago": "pago", "assinatura": "assinatura", "no_local": "pagar no local"}
+
+
+def _cobranca(ag: dict, pix: str) -> str:
+    """Valor, forma de pagamento e o Pix copia-e-cola (quando há) do agendamento."""
+    if not ag.get("pagamento"):
+        return ""
+    v = f"<b>{e(brl(ag['valor_centavos']))}</b> · " if ag.get("valor_centavos") else ""
+    caixa = (f"<label>Pix copia e cola (copie e cole no app do banco)<textarea readonly rows='4' class='pix'>{e(pix)}</textarea></label>"
+             "<p class='mudo'>Pague antes ou na hora. A confirmação do Pix é feita pelo estabelecimento quando o valor cai.</p>" if pix and ag["pagamento"] == "pix_pendente" else "")
+    return f"<div class='cartao'>{v}<span class='pill'>{e(PAGAMENTO.get(ag['pagamento'], ag['pagamento']))}</span>{caixa}</div>"
+
+
+def conta(c: dict, email: str, hist: list[dict], assinatura: dict | None, assinante: bool, pixes: dict) -> str:
+    linhas = "".join(f"<div class='cartao'><b>{e(a['servico'])}</b> com {e(a['profissional'])}<br>{e(data_br(a['data']))} às {e(a['hora'])} "
+                     f"<span class='pill'>{'confirmado' if a['status'] == 'confirmado' else 'cancelado'}</span> <a href='/m/{e(a['codigo'])}'>ver</a>"
+                     f"{_cobranca(a, pixes.get(a['codigo'], ''))}</div>" for a in hist)
+    ass = ""
+    if assinatura:
+        ass = (f"<div class='cartao'><b>{e(assinatura.get('nome') or 'Assinatura')}</b>: {e(brl(assinatura['preco_centavos']))} por mês no cartão, "
+               f"{int(assinatura['por_semana'])} por semana. " + ("<span class='pill'>ativa</span>" if assinante else
+               f"<a class='btn' href='{e(assinatura['link'])}'>Assinar</a><p class='mudo'>Use no pagamento este mesmo e-mail ({e(email)}).</p>") + "</div>")
+    return pagina(f"Minha conta — {c['nome']}", f"""<h1>Minha conta</h1><p class="mudo">{e(email)}</p>{ass}
+<p><a class="btn" href="/c/{e(c['slug'])}/agendar">Agendar</a></p><h2>Horários e pagamentos</h2>{linhas or "<p class='mudo'>Nenhum horário ainda.</p>"}
+<form method="post" action="/c/{e(c['slug'])}/conta/sair" class="in"><button class="sec">Sair</button></form>""",
+                  indexar=False, marca=c["nome"], home=f"/c/{c['slug']}", tema=nx.tema(c), fundo=fundo_de(c["slug"], c), modo="vidro")
+
+
+def conta_entrar(c: dict, enviado: bool = False, erro: str = "") -> str:
+    corpo = ("<p class='ok'>Se o e-mail estiver certo, o link de entrada chega em instantes. Ele vale 30 minutos.</p>" if enviado else
+             f"""<form method="post" action="/c/{e(c['slug'])}/conta" class="cartao"><label>Seu e-mail<input name="email" type="email" required autocomplete="email"></label>
+<button>Receber link de entrada</button></form><p class="mudo">Sem senha: mandamos um link para o seu e-mail.</p>""")
+    return pagina(f"Entrar — {c['nome']}", f"<h1>Minha conta</h1>{_erro(erro)}{corpo}", indexar=False, marca=c["nome"], home=f"/c/{c['slug']}",
+                  tema=nx.tema(c), fundo=fundo_de(c["slug"], c), modo="vidro")
 
 
 def _so_digitos(t: str) -> str:
@@ -210,7 +259,7 @@ def agendar(info: dict, horarios: list[dict], q: dict, erro: str = "") -> str:
     V = nx.vocab(c)
     if not serv:
         itens = "".join(f"<a class='cartao' style='display:block;text-decoration:none' href='{base}?servico={s['id']}'><b>{e(s['nome'])}</b>"
-                        f"<div class='mudo'>{s['duracao_min']} min {e(brl(s['preco_centavos']))}</div></a>" for s in info["servicos"])
+                        f"<div class='mudo'>{s['duracao_min']} min {_preco(s, c)}</div></a>" for s in info["servicos"])
         return pagina(f"Agendar — {c['nome']}", f"<h1>Qual serviço?</h1>{_erro(erro)}<div class='grade'>{itens or '<p>' + e(V['sem_servicos']) + '</p>'}</div>",
                       # A /agendar BASE é indexável (decisão do dono: "indexa tudo"); com parâmetro (serviço, horário) ou erro
                       # é combinação infinita de URLs sem conteúdo próprio, e a página do paciente (/m/) é dado pessoal: noindex.
@@ -227,7 +276,7 @@ def agendar(info: dict, horarios: list[dict], q: dict, erro: str = "") -> str:
 <input type="hidden" name="servico" value="{serv['id']}"><input type="hidden" name="profissional" value="{p['id']}"><input type="hidden" name="data" value="{e(q['data'])}"><input type="hidden" name="hora" value="{e(q['hora'])}">
 <label>Seu nome<input name="nome" required maxlength="100" autocomplete="name"></label>
 <label>Telefone com DDD<input name="telefone" required inputmode="tel" autocomplete="tel" placeholder="(48) 99999-0000"></label>
-<label>E-mail (opcional)<input name="email" type="email" autocomplete="email"></label>
+<label>E-mail (opcional; recebe a confirmação e o acesso à sua conta{", e a assinatura vale por ele" if c.get("assinatura") else ""})<input name="email" type="email" autocomplete="email"></label>
 <p><label style="font-weight:400"><input type="checkbox" name="consentimento" value="1" required> {e(V["autorizo"])}
 (<a href="/privacidade">privacidade</a>).{e(V["saude"])}</label></p>
 <button>Confirmar</button></form>""", indexar=False, marca=c["nome"], home=f"/c/{slug}", nav=nav, tema=nx.tema(c), fundo=fundo_de(slug, c), modo="vidro")
@@ -248,21 +297,21 @@ def agendar(info: dict, horarios: list[dict], q: dict, erro: str = "") -> str:
                   indexar=False, marca=c["nome"], home=f"/c/{slug}", nav=nav, tema=nx.tema(c), fundo=fundo_de(slug, c), modo="vidro")
 
 
-def agendado(info: dict, ag: dict, base: str) -> str:
+def agendado(info: dict, ag: dict, base: str, pix: str = "") -> str:
     c = info["clinica"]
     wa = (f"<p><a class='btn sec' href='https://wa.me/{e(_so_digitos(c['telefone']))}'>{e(nx.vocab(c)['falar'])}</a></p>" if _so_digitos(c["telefone"]) else "")
     return pagina(f"Agendado — {c['nome']}", f"""<h1 class="ok">Agendado!</h1>
 <div class="cartao"><b>{e(ag['servico'])}</b> com <b>{e(ag['profissional'])}</b><br>{e(data_br(ag['data']))} às {e(ag['hora'])}<br>{e(ag['local'])} · {e(ag['endereco'])}</div>
 <div class="aviso"><b>Guarde este link</b> para consultar, cancelar ou remarcar:<br><a href="/m/{e(ag['codigo'])}">{e(base)}/m/{e(ag['codigo'])}</a><br>
-<span class="mudo">Código: <code>{e(ag['codigo'])}</code>. {"Você receberá um lembrete por WhatsApp; guarde o código também." if c.get("lembrete_whatsapp") else e(nx.vocab(c)["sem_msg"])}</span></div>{wa}""",
+<span class="mudo">Código: <code>{e(ag['codigo'])}</code>. {"Você receberá um lembrete por WhatsApp; guarde o código também." if c.get("lembrete_whatsapp") else e(nx.vocab(c)["sem_msg"])}</span></div>{_cobranca(ag, pix)}{wa}""",
                   indexar=False, marca=c["nome"], home=f"/c/{c['slug']}", tema=nx.tema(c), fundo=fundo_de(c["slug"], c), modo="vidro")
 
 
-def consulta(ag: dict, clinica: dict, erro: str = "") -> str:
+def consulta(ag: dict, clinica: dict, erro: str = "", pix: str = "") -> str:
     ativo = ag["status"] == "confirmado"
     return pagina(f"{nx.vocab(clinica)['sua']} — {clinica['nome']}", f"""<h1>{e(nx.vocab(clinica)['sua'])}</h1>{_erro(erro)}
 <div class="cartao"><b>{e(ag['servico'])}</b> com <b>{e(ag['profissional'])}</b><br>{e(data_br(ag['data']))} às {e(ag['hora'])}<br>{e(ag['local'])} · {e(ag['endereco'])}<br>
-<span class="pill">{'confirmada' if ativo else 'cancelada'}</span></div>
+<span class="pill">{'confirmada' if ativo else 'cancelada'}</span></div>{_cobranca(ag, pix) if ativo else ''}
 {f'''<div class="linha"><a class="btn sec fixo" href="/m/{e(ag['codigo'])}/remarcar">Remarcar</a>
 <form method="post" action="/m/{e(ag['codigo'])}/cancelar" class="in"><button class="perigo">{e(nx.vocab(clinica)["cancelar"])}</button></form></div>''' if ativo else ''}""",
                   indexar=False, marca=clinica["nome"], home=f"/c/{clinica['slug']}", tema=nx.tema(clinica), fundo=fundo_de(clinica["slug"], clinica), modo="vidro")
@@ -305,7 +354,11 @@ def painel(c, tok: str, dia: dt.date, ags: list[dict], bloqueios: list[dict], pr
         acoes = (f"<a href='https://wa.me/{e(tel)}' target='_blank' rel='noopener'>WhatsApp</a> · <a href='/painel/remarcar?id={a['id']}'>Remarcar</a> "
                  f"<form method='post' action='/painel/acao' class='in'>{_csrf(tok)}<input type='hidden' name='acao' value='cancelar'><input type='hidden' name='id' value='{a['id']}'>"
                  f"<input type='hidden' name='volta' value='/painel?data={dia.isoformat()}'><button class='perigo' style='padding:3px 9px'>Cancelar</button></form>") if ativo else "<span class='pill'>cancelada</span>"
-        linhas += (f"<tr><td><b>{e(a['hora'])}</b>–{e(a['fim'])}</td><td>{e(a['paciente_nome'])}<div class='mudo'>{e(a['paciente_telefone'])}</div></td>"
+        if ativo and a.get("pagamento") in ("pix_pendente", "no_local"):
+            acoes += (f" <form method='post' action='/painel/acao' class='in'>{_csrf(tok)}<input type='hidden' name='acao' value='pago'><input type='hidden' name='id' value='{a['id']}'>"
+                      f"<input type='hidden' name='volta' value='/painel?data={dia.isoformat()}'><button class='sec' style='padding:3px 9px'>Recebido</button></form>")
+        pag = f"<div class='mudo'>{e(brl(a.get('valor_centavos')))} · {e(PAGAMENTO.get(a.get('pagamento', ''), ''))}</div>" if a.get("pagamento") else ""
+        linhas += (f"<tr><td><b>{e(a['hora'])}</b>–{e(a['fim'])}</td><td>{e(a['paciente_nome'])}<div class='mudo'>{e(a['paciente_telefone'])}</div>{pag}</td>"
                    f"<td>{e(a['servico'])}<div class='mudo'>{e(a['profissional'])} · {e(a['local'])}</div></td><td>{acoes}</td></tr>")
     opts = "<option value=''>Clínica toda</option>" + "".join(f"<option value='{p['id']}'>{e(p['nome'])}</option>" for p in profs)
     bl = "".join(f"<tr><td>{e(b['inicio'].replace('T', ' '))} → {e(b['fim'].replace('T', ' '))}</td><td>{e(next((p['nome'] for p in profs if p['id'] == b['profissional_id']), 'Clínica toda'))}</td>"
@@ -332,7 +385,7 @@ def remarcar_painel(c, tok: str, ag: dict, horarios: list[dict], profs: dict) ->
                   indexar=False, marca=c["nome"], home="/painel", nav=_nav_painel(c))
 
 
-def equipe(c, tok: str, info: dict, msg: str = "", erro: str = "") -> str:
+def equipe(c, tok: str, info: dict, msg: str = "", erro: str = "", externas: dict | None = None) -> str:
     locais = info["locais"]
     f = lambda acao, extra="": f'<form method="post" action="/painel/acao" class="cartao">{_csrf(tok)}<input type="hidden" name="acao" value="{acao}"><input type="hidden" name="volta" value="/painel/equipe">{extra}'
     lopts = lambda sel=0: "".join(f"<option value='{l['id']}' {'selected' if l['id'] == sel else ''}>{e(l['nome'])}</option>" for l in locais)
@@ -342,8 +395,10 @@ def equipe(c, tok: str, info: dict, msg: str = "", erro: str = "") -> str:
 <label>Antecedência mínima (min)<input name="antecedencia_min" type="number" min="0" value="{c['antecedencia_min']}"></label></div><button>Salvar</button></form>""")
     locs = "".join(f"<div class='mudo'>• <b>{e(l['nome'])}</b> {e(l['endereco'])}</div>" for l in locais) + f(
         "salvar_local") + "<div class='linha'><label>Novo local<input name='nome' required></label><label>Endereço<input name='endereco'></label><label>Cidade<input name='cidade'></label><button class='fixo'>Adicionar</button></div></form>"
-    servs = "".join(f"<div class='mudo'>• <b>{e(s['nome'])}</b> {s['duracao_min']} min {e(brl(s['preco_centavos']))}</div>" for s in info["servicos"]) + f(
-        "salvar_servico") + "<div class='linha'><label>Novo serviço<input name='nome' required></label><label>Duração (min)<input name='duracao_min' type='number' value='30' min='5' max='480'></label><label>Preço (R$, opcional)<input name='preco' inputmode='decimal'></label><button class='fixo'>Adicionar</button></div></form>"
+    servs = "".join(f"<div class='mudo'>• <b>{e(s['nome'])}</b> {s['duracao_min']} min {_preco(s, dict(c))}</div>" for s in info["servicos"]) + f(
+        "salvar_servico") + "<div class='linha'><label>Novo serviço<input name='nome' required></label><label>Duração (min)<input name='duracao_min' type='number' value='30' min='5' max='480'></label><label>Preço (R$, opcional)<input name='preco' inputmode='decimal'></label><label>Preço na promoção (R$)<input name='promo' inputmode='decimal'></label><button class='fixo'>Adicionar</button></div></form>"
+    servs += (f("cobranca") + f"""<h3>Pix e promoção</h3><div class="linha"><label>Chave Pix (celular +55DDDNÚMERO, CPF, CNPJ, e-mail ou aleatória)<input name="pix_chave" value="{e(c['pix_chave'])}"></label>
+<label>Dias da promoção (ex.: 25-5 = do dia 25 ao dia 5)<input name="promo_dias" value="{e(c['promo_dias'])}"></label></div><button>Salvar</button></form>""")
     profs = ""
     for p in info["profissionais"]:
         por_dia: dict = {}
@@ -358,10 +413,21 @@ def equipe(c, tok: str, info: dict, msg: str = "", erro: str = "") -> str:
                            f"<input type='time' name='f{d}_{k}' value='{e(j['fim'])}' aria-label='fim {DIAS[d]}'><select name='l{d}_{k}' aria-label='local {DIAS[d]}'>{lopts(j['local_id'])}</select></div>")
         profs += (f"<div class='cartao'><b>{e(p['nome'])}</b> <span class='mudo'>{e(p['especialidade'])}</span><details><summary>Horários semanais</summary>"
                   f"<form method='post' action='/painel/acao'>{_csrf(tok)}<input type='hidden' name='acao' value='disponibilidade'><input type='hidden' name='profissional_id' value='{p['id']}'>"
-                  f"<input type='hidden' name='volta' value='/painel/equipe'><p class='mudo'>Até duas faixas por dia. Deixe em branco os dias sem atendimento.</p>{linhas}<button>Salvar horários</button></form></details></div>")
+                  f"<input type='hidden' name='volta' value='/painel/equipe'><p class='mudo'>Até duas faixas por dia. Deixe em branco os dias sem atendimento.</p>{linhas}<button>Salvar horários</button></form></details>{_agenda_externa(tok, p['id'], (externas or {}).get(p['id']))}</div>")
     novo_prof = f("salvar_profissional") + "<div class='linha'><label>Novo profissional<input name='nome' required></label><label>Especialidade<input name='especialidade'></label><label>Registro (CRM, CRP...)<input name='registro'></label><button class='fixo'>Adicionar</button></div></form>"
     return pagina(f"Equipe — {c['nome']}", f"<h1>Equipe, locais e serviços</h1>{f'<p class=ok>{e(msg)}</p>' if msg else ''}{_erro(erro)}{dados}<h2>Locais</h2>{locs}<h2>Serviços</h2>{servs}<h2>Profissionais</h2>{profs}{novo_prof}",
                   indexar=False, marca=c["nome"], home="/painel", nav=_nav_painel(c))
+
+
+def _agenda_externa(tok: str, pid: int, x: dict | None) -> str:
+    """O que está na agenda do Google do profissional ocupa o horário no site (calendario.py). O endereço é segredo: nunca volta à tela."""
+    ligada = f"<p class='ok'>Ligada ({e(x['estado'] or 'lendo')}). Para trocar, cole outro endereço; para desligar, salve vazio.</p>" if x and x["ligada"] else ""
+    return (f"<details><summary>Agenda do Google (horários ocupados)</summary><form method='post' action='/painel/acao'>{_csrf(tok)}"
+            f"<input type='hidden' name='acao' value='agenda_ocupado'><input type='hidden' name='profissional_id' value='{pid}'><input type='hidden' name='volta' value='/painel/equipe'>"
+            f"{ligada}<p class='mudo'>No Google Agenda (computador): Configurações → sua agenda → Integrar agenda → <b>Endereço secreto em formato iCal</b>. "
+            "Cole aqui: o que você marcar à mão lá some dos horários livres do site em até 3 minutos.</p>"
+            "<label>Endereço secreto (iCal)<input name='url' type='password' autocomplete='off' placeholder='https://calendar.google.com/calendar/ical/...'></label>"
+            "<button>Salvar</button></form></details>")
 
 
 def painel_api(c, tok: str, chaves: list[dict], base: str, nova: dict | None = None, erro: str = "") -> str:
@@ -441,9 +507,9 @@ def sem_lembrete(ag: dict, clinica: dict, feito: bool) -> str:
 
 def devs(repo_url: str, base: str) -> str:
     return pagina("Para devs — rode no seu servidor ou use o nosso", f"""<h1>Para devs</h1>
-<p>O agenda-clinica é <b>software livre (MIT)</b>: Python e SQLite, sem dependência externa. Você pode usar o nosso servidor, rodar o seu, ou começar aqui e migrar depois.</p>
+<p>O agenda-clinica é <b>software livre (AGPL-3.0)</b>: Python e SQLite, sem dependência externa. Você pode usar o nosso servidor, rodar o seu, ou começar aqui e migrar depois.</p>
 <div class="grade">
-<div class="cartao"><b>1 · Código</b><p class="mudo"><a href="{e(repo_url)}">{e(repo_url)}</a><br>Licença MIT. <code>nichos.json</code> é a única coisa que muda de um tipo de negócio para outro: nicho novo é dado, não código.</p></div>
+<div class="cartao"><b>1 · Código</b><p class="mudo"><a href="{e(repo_url)}">{e(repo_url)}</a><br>Licença AGPL-3.0. <code>nichos.json</code> é a única coisa que muda de um tipo de negócio para outro: nicho novo é dado, não código.</p></div>
 <div class="cartao"><b>2 · Rodar no seu servidor</b><pre>docker build -t agenda-clinica .
 docker run -d -p 8080:8080 -v agenda:/data \\
   -e BASE_URL=https://agenda.seudominio.com \\
@@ -459,7 +525,7 @@ AGENDA_EMAIL=voce@x.com AGENDA_SENHA=... \\
 <div class="cartao"><b>5 · Gerenciar por API ou MCP</b><p class="mudo">Cada clínica tem chaves de API (escopo leitura ou escrita) no painel. Aponte o seu agente para <code>{e(base)}/mcp</code> (ou para o seu servidor: é o mesmo contrato). <a href="/docs">Guia e operações</a> · <a href="/openapi.json">OpenAPI</a> · <a href="/llms.txt">llms.txt</a>.</p></div>
 </div>
 <div class="aviso"><b>Dado de paciente é da clínica</b> (LGPD): quem hospeda é operador, não dono. Ao migrar, apague do servidor antigo o que não precisa mais: <code>python3 app.py apagar &lt;slug&gt; --confirmo</code> (não tem volta; exporte antes).</div>""",
-                  desc="Código aberto (MIT), como rodar no seu servidor, exportar e importar uma clínica e gerenciar por API ou MCP.", canonical=f"{base}/devs" if base else "",
+                  desc="Código aberto (AGPL-3.0), como rodar no seu servidor, exportar e importar uma clínica e gerenciar por API ou MCP.", canonical=f"{base}/devs" if base else "",
                   nav='<a href="/">Início</a><a href="/docs">Para agentes</a>', fundo="minimalista", modo="vidro")
 
 
@@ -512,7 +578,7 @@ def dev_painel(dev, tok: str, clientes: list[dict], chaves: list[dict], base: st
 
 def protocolo(base: str) -> str:
     return pagina("Protocolo aberto — agenda-clinica", f"""<h1>Protocolo aberto</h1>
-<p>O contrato do agenda-clinica é <b>aberto (MIT)</b>: qualquer servidor que fale isto é compatível com os agentes, as chaves e os arquivos de quem usa o nosso, e dá para sair de um servidor para outro sem pedir licença.</p>
+<p>O contrato do agenda-clinica é <b>aberto (AGPL-3.0)</b>: qualquer servidor que fale isto é compatível com os agentes, as chaves e os arquivos de quem usa o nosso, e dá para sair de um servidor para outro sem pedir licença.</p>
 <div class="grade"><div class="cartao"><b>API e MCP</b><p class="mudo"><a href="/openapi.json">/openapi.json</a> descreve cada operação; o MCP fica em <code>{e(base)}/mcp</code>. REST e MCP são a mesma tabela.</p></div>
 <div class="cartao"><b>Arquivo de intercâmbio</b><p class="mudo"><code>agenda-clinica/1</code>: <a href="/schema/agenda-clinica-1.json">esquema JSON</a>. Exportar e importar uma clínica inteira, com pacientes só se pedido.</p></div>
 <div class="cartao"><b>Texto completo</b><p class="mudo"><a href="/protocolo.md">PROTOCOLO.md</a>: escopos, erros, compatibilidade e o que cada servidor precisa fazer. <a href="/devs">Para devs</a>.</p></div></div>""",

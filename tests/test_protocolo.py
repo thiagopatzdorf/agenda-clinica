@@ -123,7 +123,7 @@ def test_o_contrato_sai_do_ar_como_esta_no_repositorio_e_a_pagina_aponta_para_el
     st, md, r = req(porta, "GET", "/protocolo.md")
     assert st == 200 and md == (AQUI / "PROTOCOLO.md").read_text(encoding="utf-8") and "agenda-clinica/1" in md
     st, html, _ = req(porta, "GET", "/protocolo")
-    assert st == 200 and "/schema/agenda-clinica-1.json" in html and "/protocolo.md" in html and "MIT" in html
+    assert st == 200 and "/schema/agenda-clinica-1.json" in html and "/protocolo.md" in html and "AGPL-3.0" in html
     assert "/protocolo</loc>" in req(porta, "GET", "/sitemap.xml")[1]
 
 

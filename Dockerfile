@@ -5,10 +5,13 @@ FROM python:3.12-slim@sha256:05cda9777409a9c3ffddd94a4c476b79f0769a0b4857f0c7ed9
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=8080 DATA_DIR=/data
 WORKDIR /app
-COPY *.py nichos.json ./
+COPY *.py *.json ./
 COPY static ./static
 COPY schema ./schema
 COPY PROTOCOLO.md ./
+# Bytecode pronto na imagem: com a raiz só leitura o Python recompilava tudo a cada partida, e com 0,2 CPU isso levava ~5 s
+# dos 16 s que o pod passava fora do ar a cada deploy. unchecked-hash: vale mesmo se o mtime do arquivo mudar.
+RUN python -m compileall -q --invalidation-mode unchecked-hash /app
 RUN mkdir /data && chown 10001 /data
 USER 10001
 VOLUME /data

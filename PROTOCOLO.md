@@ -1,8 +1,8 @@
 # Protocolo agenda-clinica
 
-<!-- resumo: Contrato aberto do agenda-clinica (MIT): o que um servidor precisa falar para ser compatível: API REST e MCP, chaves de clínica e de dev, e o arquivo de intercâmbio agenda-clinica/1 para migrar de um servidor para outro. -->
+<!-- resumo: Contrato aberto do agenda-clinica (AGPL-3.0): o que um servidor precisa falar para ser compatível: API REST e MCP, chaves de clínica e de dev, e o arquivo de intercâmbio agenda-clinica/1 para migrar de um servidor para outro. -->
 
-Este documento é o contrato, não a implementação: qualquer servidor que fale isto é compatível com os agentes, as chaves e os arquivos de quem usa o nosso, e dá para sair de um para o outro. Licença MIT; a implementação de referência é este repositório (Python 3.12 e SQLite, sem dependência externa).
+Este documento é o contrato, não a implementação: qualquer servidor que fale isto é compatível com os agentes, as chaves e os arquivos de quem usa o nosso, e dá para sair de um para o outro. Licença AGPL-3.0; a implementação de referência é este repositório (Python 3.12 e SQLite, sem dependência externa).
 
 ## 1. As três peças
 

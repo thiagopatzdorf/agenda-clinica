@@ -1,0 +1,13 @@
+{
+  "nome": "agenda-clinica",
+  "tipo": "web",
+  "molde": "sistema-web",
+  "descricao": "Site de clínica com agendamento online grátis e de código aberto: painel, API REST e MCP para agentes.",
+  "titular": "kikibags",
+  "conectores": [],
+  "host": "agenda-clinica.genesisinnovation.io",
+  "escala_zero": false,
+  "criado_em": "2026-11-05",
+  "porta": 8080,
+  "volume_gi": 1
+}

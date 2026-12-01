@@ -1,4 +1,4 @@
-"""Catraca de tamanho da engine única: um repositório MIT, um motor, N nichos como dado. O código só pode encolher, e nicho novo nunca entra em .py."""
+"""Catraca de tamanho da engine única: um repositório AGPL-3.0, um motor, N nichos como dado. O código só pode encolher, e nicho novo nunca entra em .py."""
 import json
 import re
 from pathlib import Path

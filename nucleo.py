@@ -78,13 +78,22 @@ create table if not exists lembretes(id integer primary key, agendamento_id inte
 create index if not exists lem_status on lembretes(status, enviar_em);
 create table if not exists sem_lembrete(clinica_id integer not null, tel text not null, criado text, primary key(clinica_id, tel));
 create table if not exists devs(id integer primary key, email text unique not null, nome text default '', senha text default '', google_sub text, github_id text, criado text);
+create table if not exists clientes(id integer primary key, clinica_id integer not null references clinicas(id), email text not null,
+  criado text, confirmado text, unique(clinica_id, email));
+create table if not exists cliente_tokens(hash text primary key, cliente_id integer not null references clientes(id), tipo text not null, expira text not null);
+create table if not exists emails(id integer primary key, clinica_id integer, para text not null, assunto text, texto text, status text, criado text);
 create table if not exists dev_sessoes(hash text primary key, dev_id integer not null references devs(id), expira text not null);
 create table if not exists chaves_dev(id integer primary key, dev_id integer not null references devs(id), nome text not null, prefixo text not null,
   hash text unique not null, criado text, ultimo_uso text, revogada integer default 0);
 """
 # Colunas acrescentadas depois do 1º deploy: o banco de produção ganha sem perder dado (padrão de `listada`: 1 = indexável, decisão do dono em 05/11).
 COLUNAS_NOVAS = {"listada": "integer default 1", "whatsapp_ativo": "integer default 0", "whatsapp_instancia": "text default ''",
-                 "lembrete_horas": "integer default 24", "whatsapp_confirmacao": "integer default 0", "nicho": "text default 'clinica'", "dev_id": "integer", "personalizar": "text default ''"}
+                 "lembrete_horas": "integer default 24", "whatsapp_confirmacao": "integer default 0", "nicho": "text default 'clinica'", "dev_id": "integer", "personalizar": "text default ''",
+                 "pix_chave": "text default ''", "promo_dias": "text default ''", "assinatura": "text default ''",
+                 "agenda_email": "text default ''", "agenda_token": "text default ''"}
+# Mesmo padrão nas outras tabelas: preço promocional do serviço e o valor/pagamento de cada agendamento (cobranca.py).
+COLUNAS_NOVAS_OUTRAS = {"servicos": {"promo_centavos": "integer"}, "agendamentos": {"valor_centavos": "integer", "pagamento": "text default ''"},
+                        "profissionais": {"agenda_ocupado_url": "text default ''"}}
 
 
 class Banco:
@@ -100,6 +109,11 @@ class Banco:
         for col, ddl in COLUNAS_NOVAS.items():
             if col not in tem:
                 con.execute(f"alter table clinicas add column {col} {ddl}")
+        for tabela, cols in COLUNAS_NOVAS_OUTRAS.items():
+            tem = {r["name"] for r in con.execute(f"pragma table_info({tabela})")}
+            for col, ddl in cols.items():
+                if col not in tem:
+                    con.execute(f"alter table {tabela} add column {col} {ddl}")
         con.close()
 
     def _con(self) -> sqlite3.Connection:
@@ -471,7 +485,7 @@ def _preco(v):
 
 
 def salvar_servico(bd, cid, c):
-    return _salvar(bd, "servicos", cid, c, {"nome": _txt(100), "duracao_min": _duracao, "preco_centavos": _preco, "ativo": _ativo}, "servicos", "nome")
+    return _salvar(bd, "servicos", cid, c, {"nome": _txt(100), "duracao_min": _duracao, "preco_centavos": _preco, "promo_centavos": _preco, "ativo": _ativo}, "servicos", "nome")
 
 
 def definir_disponibilidade(bd: Banco, cid: int, profissional_id: int, janelas: list[dict]) -> list[dict]:
@@ -512,6 +526,12 @@ def disponibilidade_de(bd: Banco, profissional_id: int) -> list[dict]:
             for r in bd.ler("select * from disponibilidade where profissional_id=? order by dia, inicio", (profissional_id,))]
 
 
+def _assinatura_publica(c: sqlite3.Row) -> dict | None:
+    import cobranca  # tardio: cobranca importa daqui
+    a = cobranca.assinatura_cfg(c)
+    return {k: a.get(k) for k in ("nome", "preco_centavos", "por_semana", "servicos", "link")} if a else None
+
+
 def info_publica(bd: Banco, c: sqlite3.Row) -> dict:
     """O que o site e o agente precisam para montar a escolha. Sem dado de paciente."""
     profs = []
@@ -519,11 +539,12 @@ def info_publica(bd: Banco, c: sqlite3.Row) -> dict:
         profs.append({"id": p["id"], "nome": p["nome"], "especialidade": p["especialidade"], "registro": p["registro"],
                       "bio": p["bio"], "disponibilidade": disponibilidade_de(bd, p["id"])})
     return {"clinica": {**{k: c[k] for k in ("slug", "nome", "descricao", "telefone", "email", "cidade", "tz", "passo_min", "antecedencia_min")},
-                        "nicho": c["nicho"], "personalizar": c["personalizar"], "indexavel": bool(c["listada"]), "lembrete_whatsapp": bool(c["whatsapp_ativo"])},
+                        "nicho": c["nicho"], "personalizar": c["personalizar"], "indexavel": bool(c["listada"]), "lembrete_whatsapp": bool(c["whatsapp_ativo"]),
+                        "pix": bool(c["pix_chave"]), "promo_dias": c["promo_dias"], "assinatura": _assinatura_publica(c)},
             "locais": [{k: r[k] for k in ("id", "nome", "endereco", "cidade")} for r in bd.ler("select * from locais where clinica_id=? and ativo=1 order by nome", (c["id"],))],
             "profissionais": profs,
-            "servicos": [{"id": r["id"], "nome": r["nome"], "duracao_min": r["duracao_min"], "preco_centavos": r["preco_centavos"]}
-                         for r in bd.ler("select * from servicos where clinica_id=? and ativo=1 order by nome", (c["id"],))]}
+            "servicos": [{"id": r["id"], "nome": r["nome"], "duracao_min": r["duracao_min"], "preco_centavos": r["preco_centavos"],
+                          "promo_centavos": r["promo_centavos"]} for r in bd.ler("select * from servicos where clinica_id=? and ativo=1 order by nome", (c["id"],))]}
 
 
 # ------------------------------------------------------------------ horários
@@ -538,7 +559,8 @@ def _ocupacao(con: sqlite3.Connection, prof: int, d: dt.date, ignorar: int | Non
         bi, bf = b[0], b[1]
         if bi[:10] <= iso <= bf[:10]:
             ocupados.append((minutos(bi[11:16]) if bi[:10] == iso else 0, minutos(bf[11:16]) if bf[:10] == iso else 1440))
-    return ocupados
+    import calendario  # tardio: calendario importa daqui. Só lê o cache; a busca na agenda externa é de fundo.
+    return ocupados + calendario.ocupados(prof, iso)
 
 
 def _livres_dia(con: sqlite3.Connection, c: sqlite3.Row, prof: int, dur: int, d: dt.date, local: int | None = None,
@@ -596,7 +618,8 @@ def horarios_livres(bd: Banco, c: sqlite3.Row, servico_id: int, profissional_id:
 
 def _ag_dict(bd: Banco, r: sqlite3.Row, com_paciente: bool = True) -> dict:
     d = {"id": r["id"], "codigo": r["codigo"], "status": r["status"], "data": r["data"], "hora": hhmm(r["inicio"]), "fim": hhmm(r["fim"]),
-         "profissional_id": r["profissional_id"], "local_id": r["local_id"], "servico_id": r["servico_id"], "origem": r["origem"]}
+         "profissional_id": r["profissional_id"], "local_id": r["local_id"], "servico_id": r["servico_id"], "origem": r["origem"],
+         "valor_centavos": r["valor_centavos"], "pagamento": r["pagamento"] or ""}
     for chave, tabela, col in (("profissional", "profissionais", "nome"), ("local", "locais", "nome"), ("servico", "servicos", "nome")):
         x = bd.um(f"select {col} from {tabela} where id=?", (r[chave + "_id"],))
         d[chave] = x[0] if x else ""
@@ -611,6 +634,7 @@ def _ag_dict(bd: Banco, r: sqlite3.Row, com_paciente: bool = True) -> dict:
 
 def agendar(bd: Banco, c: sqlite3.Row, servico_id: int, profissional_id: int, data: str, hora: str, nome: str, telefone: str,
             email: str = "", origem: str = "web", consentimento: bool = False) -> dict:
+    import cobranca  # tardio: cobranca importa daqui
     nome, tel, email = str(nome or "").strip()[:100], re.sub(r"\D", "", str(telefone or ""))[:13], str(email or "").strip()[:120]
     if not consentimento:
         raise Erro(422, "consentimento", "é preciso consentir com o uso do nome e telefone para o agendamento (LGPD)")
@@ -623,6 +647,8 @@ def agendar(bd: Banco, c: sqlite3.Row, servico_id: int, profissional_id: int, da
     p = bd.um("select * from profissionais where id=? and clinica_id=? and ativo=1", (profissional_id, c["id"]))
     if not s or not p:
         raise Erro(404, "nao_encontrado", "serviço ou profissional não existe nesta clínica")
+    # A consulta ao Genesis Pagar (rede) fica FORA da transação: a trava de escrita não espera a internet.
+    eh_assinante = bool(email) and s["id"] in cobranca.assinatura_cfg(c).get("servicos", []) and cobranca.assinante(c, email)
     with bd.escrita() as con:
         # A checagem de choque e o insert estão na MESMA transação imediata: dois pedidos
         # simultâneos para o mesmo horário não passam os dois.
@@ -635,13 +661,21 @@ def agendar(bd: Banco, c: sqlite3.Row, servico_id: int, profissional_id: int, da
         if futuros >= LIMITES["futuros_por_telefone"]:
             raise Erro(429, "limite_paciente", f"este telefone já tem {futuros} consultas futuras; cancele uma antes")
         codigo = secrets.token_urlsafe(12)
+        valor, pagamento = cobranca.decidir(con, c, s, email, d, eh_assinante)
         aid = con.execute("insert into agendamentos(clinica_id,profissional_id,local_id,servico_id,paciente_nome,paciente_tel,paciente_email,"
-                          "data,inicio,fim,codigo,origem,criado,atualizado) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                          (c["id"], p["id"], alvo["local_id"], s["id"], nome, tel, email, d.isoformat(), ini, ini + s["duracao_min"],
-                           codigo, origem, _agora_iso(), _agora_iso())).lastrowid
+                          "data,inicio,fim,codigo,origem,criado,atualizado,valor_centavos,pagamento) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                          (c["id"], p["id"], alvo["local_id"], s["id"], nome, tel, email.lower(), d.isoformat(), ini, ini + s["duracao_min"],
+                           codigo, origem, _agora_iso(), _agora_iso(), valor, pagamento)).lastrowid
         con.execute("insert into eventos(agendamento_id,quando,tipo,detalhe) values(?,?,?,?)", (aid, _agora_iso(), "criado", origem))
         _programar(con, c, aid, d, ini, tel)
+    _avisar_calendario(bd, aid)
     return _ag_dict(bd, bd.um("select * from agendamentos where id=?", (aid,)))
+
+
+def _avisar_calendario(bd: Banco, aid: int) -> None:
+    """Convite à agenda do dono (Google etc.), fora da transação: a gravação do horário nunca espera o e-mail."""
+    import calendario  # tardio: calendario importa daqui
+    calendario.avisar(bd, aid)
 
 
 def agendamento_por_codigo(bd: Banco, codigo: str) -> tuple[sqlite3.Row, sqlite3.Row]:
@@ -665,6 +699,7 @@ def cancelar(bd: Banco, r: sqlite3.Row, por: str) -> dict:
         con.execute("update agendamentos set status='cancelado', cancelado_por=?, atualizado=? where id=?", (por, _agora_iso(), r["id"]))
         con.execute("insert into eventos(agendamento_id,quando,tipo,detalhe) values(?,?,?,?)", (r["id"], _agora_iso(), "cancelado", por))
         _cancelar_lembretes(con, r["id"])
+    _avisar_calendario(bd, r["id"])
     return _ag_dict(bd, bd.um("select * from agendamentos where id=?", (r["id"],)))
 
 
@@ -686,6 +721,7 @@ def remarcar(bd: Banco, c: sqlite3.Row, r: sqlite3.Row, data: str, hora: str, pr
         con.execute("insert into eventos(agendamento_id,quando,tipo,detalhe) values(?,?,?,?)",
                     (r["id"], _agora_iso(), "remarcado", f"{por}: de {r['data']} {hhmm(r['inicio'])} para {d.isoformat()} {hhmm(ini)}"))
         _programar(con, c, r["id"], d, ini, r["paciente_tel"], confirmar=False)
+    _avisar_calendario(bd, r["id"])
     return _ag_dict(bd, bd.um("select * from agendamentos where id=?", (r["id"],)))
 
 

@@ -1,8 +1,14 @@
 {
  "_": "Catraca da engine única (só desce): linhas do código e bytes de dados. Baixou? Abaixe o teto no mesmo PR. Subiu? Primeiro tente reusar; se for crescimento legítimo, explique no PR.",
- "linhas_codigo": 3106,
+ "linhas_codigo": 3910,
  "bytes_nichos_json": 5383,
  "foto_cheia_max_bytes": 300000,
  "foto_celular_max_bytes": 110000,
- "foto_desfocada_max_bytes": 40000
+ "foto_desfocada_max_bytes": 40000,
+ "_subiu_2026-11-17": "3106 -> 3580: cobrança (preço com promoção por dias do mês, Pix com valor pela cópia fiel do pix.py do funil-aberto, assinatura conferida no Genesis Pagar) e conta do cliente final sem senha (link de uso único no e-mail, histórico e pagamentos), pedido do Samukka Studio. Capacidade nova; nada por nicho.",
+ "_subiu_2026-11-18": "3580 -> 3722: agenda do dono no calendário que ele já usa (Google, Apple, Outlook): convite iCalendar por e-mail a cada agendamento, remarcação e cancelamento, e link de assinatura com token só em hash (calendario.py), pedido do Samukka Studio. Capacidade nova para toda clínica; nada por nicho.",
+ "_subiu_2026-11-18b": "3722 -> 3894: o caminho de volta, a agenda do Google do profissional ocupa horário no site (leitura de fundo do endereço secreto iCal, RRULE diária/semanal, só hosts de agenda conhecidos), pedido do Samukka Studio: o Samuel marca clientes do WhatsApp à mão na agenda dele.",
+ "_subiu_2026-11-18c": "3894 -> 3899: tratar SIGTERM (PID 1 no container ignorava o sinal e cada deploy deixava o site 30 s fora do ar; 502 visto pelo Samukka).",
+ "_subiu_2026-11-21": "3899 -> 3902: fila de conexões de 128 no Servidor (o padrão 5 dava p95 de 1,1 s com 25 usuários simultâneos; teste de carga de 21/11, catraca em apps/factory/tests/test_sistemas_fila_conexoes.py).",
+ "_subiu_2026-11-26": "3902 -> 3910: Borda primeiro (ordem do Thiago, 26/11): PUBLICA marca a página pública para a borda guardar 60 s, e quem não declara Cache-Control sai no-store (sem isso a Cache Rule guardaria horários e painel no TTL padrão de 2 h)."
 }

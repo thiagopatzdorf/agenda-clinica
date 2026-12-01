@@ -19,6 +19,7 @@ import datetime as dt
 import json
 import os
 import re
+import signal
 import sys
 import threading
 import time
@@ -26,6 +27,9 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import calendario as cal
+import cliente as cl
+import cobranca as cb
 import devs as dv
 import lembretes as lem
 import oauth as oa
@@ -43,6 +47,10 @@ MAX_CORPO = 64 * 1024
 MCP_VERSOES = ("2025-06-18", "2025-03-26", "2024-11-05")
 CSP = ("default-src 'self'; style-src 'unsafe-inline'; img-src 'self' https: data:; script-src 'none'; "
        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+# Página pública igual para todo visitante (home, nichos, docs, site da clínica): a borda guarda 60 s (Borda primeiro,
+# 26/11), o navegador sempre confere. A Cache Rule da zona só deixa elegível pedido SEM cookie, então o dono logado vê a
+# edição na hora; o visitante, em até 60 s. Agendar (horários), conta, painel e API nunca levam isto.
+PUBLICA = {"Cache-Control": "no-cache", "Cloudflare-CDN-Cache-Control": "public, max-age=60"}
 INSTRUCOES_MCP = ("Agendamento de consultas. Fluxo: clinica_info -> horarios_livres -> agendar (guarde o `codigo`). "
                   "Nunca invente horário. Só envie consentimento=true se o paciente concordou. "
                   "Só sai lembrete por WhatsApp se a clínica ligou; ao cancelar ou remarcar, avise o paciente. Não grave dado clínico.")
@@ -233,6 +241,10 @@ def fazer_handler(app: App):
             self.send_header("Referrer-Policy", "no-referrer")
             if tipo.startswith("text/html"):
                 self.send_header("Content-Security-Policy", CSP)
+            # Sem Cache-Control a borda aplica o TTL padrão dela (2 h para 200) a quem a Cache Rule deixa elegível: a página de
+            # horários, o painel e o erro ficariam guardados. Quem não diz nada é no-store; o público diz PUBLICA (abaixo).
+            if not any(k.lower() == "cache-control" for k in (extra or {})):
+                self.send_header("Cache-Control", "no-store")
             for k, v in (extra or {}).items():
                 self.send_header(k, v)
             self.end_headers()
@@ -367,20 +379,20 @@ def fazer_handler(app: App):
                 arq, tipo = (AQUI / "PROTOCOLO.md", "text/markdown; charset=utf-8") if caminho.endswith(".md") else (AQUI / "schema" / "agenda-clinica-1.schema.json", "application/schema+json")
                 return self._enviar(200, arq.read_bytes(), tipo, extra={"Cache-Control": "public, max-age=3600"})
             if caminho == "/protocolo":
-                return self._enviar(200, pg.protocolo(base))
+                return self._enviar(200, pg.protocolo(base), extra=PUBLICA)
             if caminho == "/devs":
-                return self._enviar(200, pg.devs(REPO_URL, base))
+                return self._enviar(200, pg.devs(REPO_URL, base), extra=PUBLICA)
             if caminho == "/docs":
-                return self._enviar(200, pg.docs(base))
+                return self._enviar(200, pg.docs(base), extra=PUBLICA)
             if caminho == "/privacidade":
-                return self._enviar(200, pg.privacidade())
+                return self._enviar(200, pg.privacidade(), extra=PUBLICA)
             if caminho == "/creditos":
-                return self._enviar(200, pg.creditos())
+                return self._enviar(200, pg.creditos(), extra=PUBLICA)
             if caminho.startswith("/static/fundos/"):
                 return self._foto(caminho[len("/static/fundos/"):])
             if caminho == "/" or (caminho[1:] in nx.NICHOS and caminho[1:] != nx.PADRAO):
                 k = caminho[1:] or nx.PADRAO
-                return self._enviar(200, pg.home(REPO_URL, bool(app.bd.um("select 1 from clinicas where slug=?", (nx.NICHOS[k]["home"]["demo_slug"],))), nicho=k))
+                return self._enviar(200, pg.home(REPO_URL, bool(app.bd.um("select 1 from clinicas where slug=?", (nx.NICHOS[k]["home"]["demo_slug"],))), nicho=k, base=base), extra=PUBLICA)
             if caminho == "/criar" and metodo == "POST":
                 if not app.lim.passa("criar", _ip(self), *LIMITES_TAXA["criar"]):
                     raise n.Erro(429, "muitas_requisicoes", "muitas clínicas criadas deste endereço; tente mais tarde")
@@ -418,6 +430,11 @@ def fazer_handler(app: App):
             if caminho.startswith("/painel"):
                 return self._painel(metodo, caminho, q, base)
             partes = caminho.strip("/").split("/")
+            if partes[0] == "c" and len(partes) in (3, 4) and partes[2] == "conta":
+                return self._conta(metodo, partes, q, base)
+            if partes[0] == "c" and len(partes) == 3 and partes[2] == "agenda.ics":  # link de assinatura da agenda do dono (calendario.py)
+                return self._enviar(200, cal.feed(app.bd, n.clinica_por_slug(app.bd, partes[1]), q.get("t", "")), "text/calendar; charset=utf-8",
+                                    {"Cache-Control": "private, no-store"})
             if partes[0] == "c" and len(partes) in (2, 3):
                 return self._clinica(metodo, partes, q, base)
             if partes[0] == "m" and len(partes) in (2, 3):
@@ -545,7 +562,7 @@ def fazer_handler(app: App):
             c = n.clinica_por_slug(app.bd, partes[1])
             info = n.info_publica(app.bd, c)
             if len(partes) == 2:
-                return self._enviar(200, pg.site_clinica(info, base))
+                return self._enviar(200, pg.site_clinica(info, base), extra=PUBLICA)
             if partes[2] != "agendar":
                 raise n.Erro(404, "nao_encontrado", "página não encontrada")
             if metodo == "POST":
@@ -559,16 +576,54 @@ def fazer_handler(app: App):
                     qq = {k: f.get(k, "") for k in ("servico", "profissional", "data", "hora")}
                     hs = _quinzena(app.bd, c, int(f.get("servico") or 0)) if _ascii_digitos(f.get("servico", "")) else []
                     return self._enviar(e.status, pg.agendar(info, hs, qq, e.mensagem))
-                return self._enviar(201, pg.agendado(info, ag, base), extra={"Cache-Control": "no-store"})
+                pix = cb.pix_do_agendamento(c, ag)
+                if f.get("email"):
+                    cl.confirmar_agendamento(app.bd, c, ag, f["email"].strip().lower(), base, pix)
+                return self._enviar(201, pg.agendado(info, ag, base, pix), extra={"Cache-Control": "no-store"})
             sid = int(q["servico"]) if _ascii_digitos(q.get("servico", "")) else 0
             hs = _quinzena(app.bd, c, sid) if any(s["id"] == sid for s in info["servicos"]) else []
             return self._enviar(200, pg.agendar(info, hs, q))
+
+        def _conta(self, metodo, partes, q, base):
+            """Conta do cliente final: /c/<slug>/conta (entrar ou ver), /conta/entrar?t= (link do e-mail), /conta/sair."""
+            c = n.clinica_por_slug(app.bd, partes[1])
+            clin, nome_cookie = dict(n.info_publica(app.bd, c)["clinica"]), "cliente"
+            caminho_cookie, seguro = f"/c/{c['slug']}", "; Secure" if base.startswith("https") else ""
+            acao = partes[3] if len(partes) == 4 else ""
+            nocache = {"Cache-Control": "no-store"}
+            if acao == "entrar":
+                try:
+                    sessao = cl.trocar_link(app.bd, c, q.get("t", ""))
+                except n.Erro as e:
+                    return self._enviar(e.status, pg.conta_entrar(clin, erro=e.mensagem), extra=nocache)
+                return self._ir(f"{caminho_cookie}/conta", {"Set-Cookie": f"{nome_cookie}={sessao}; Max-Age=2592000; Path={caminho_cookie}; HttpOnly; SameSite=Lax{seguro}"})
+            if acao == "sair" and metodo == "POST":
+                cl.sair(app.bd, _cookie(self, nome_cookie))
+                return self._ir(f"{caminho_cookie}/conta", {"Set-Cookie": f"{nome_cookie}=; Max-Age=0; Path={caminho_cookie}; HttpOnly; SameSite=Lax"})
+            if acao:
+                raise n.Erro(404, "nao_encontrado", "página não encontrada")
+            if metodo == "POST":
+                f = self._form()
+                if not app.lim.passa("conta_link", _ip(self), *LIMITES_TAXA["agendar"]) or not app.lim.passa("conta_email", f.get("email", "").lower()[:120], 3, 3600):
+                    raise n.Erro(429, "muitas_requisicoes", "muitos pedidos de link; aguarde alguns minutos")
+                try:
+                    cl.mandar_link(app.bd, c, f.get("email", ""), base)
+                except n.Erro as e:
+                    return self._enviar(e.status, pg.conta_entrar(clin, erro=e.mensagem), extra=nocache)
+                return self._enviar(200, pg.conta_entrar(clin, enviado=True), extra=nocache)
+            k = cl.da_sessao(app.bd, c, _cookie(self, nome_cookie))
+            if not k:
+                return self._enviar(200, pg.conta_entrar(clin), extra=nocache)
+            hist = cl.historico(app.bd, c, k["email"])
+            pixes = {a["codigo"]: cb.pix_do_agendamento(c, a) for a in hist if a["pagamento"] == "pix_pendente" and a["status"] == "confirmado"}
+            return self._enviar(200, pg.conta(clin, k["email"], hist, clin.get("assinatura"), cb.assinante(c, k["email"]), pixes), extra=nocache)
 
         def _paciente(self, metodo, partes, base):
             r, c = n.agendamento_por_codigo(app.bd, partes[1])
             clin = {"nome": c["nome"], "slug": c["slug"], "nicho": c["nicho"], "personalizar": c["personalizar"]}
             acao = partes[2] if len(partes) == 3 else ""
-            ver = lambda erro="": self._enviar(200, pg.consulta(n._ag_dict(app.bd, r, False), clin, erro), extra={"Cache-Control": "no-store"})
+            ver = lambda erro="": self._enviar(200, pg.consulta(n._ag_dict(app.bd, r, False), clin, erro, cb.pix_do_agendamento(c, n._ag_dict(app.bd, r, False))),
+                                               extra={"Cache-Control": "no-store"})
             if not acao:
                 return ver()
             if acao == "sem-lembrete":
@@ -613,7 +668,9 @@ def fazer_handler(app: App):
                 ags = n.listar_agendamentos(app.bd, c, dia.isoformat())
                 return self._enviar(200, pg.painel(c, tok, dia, ags, n.listar_bloqueios(app.bd, c), info["profissionais"], q.get("msg", ""), q.get("erro", "")), extra=nocache)
             if caminho == "/painel/equipe":
-                return self._enviar(200, pg.equipe(c, tok, info, q.get("msg", ""), q.get("erro", "")), extra=nocache)
+                externas = {p["id"]: {"ligada": bool(p["agenda_ocupado_url"]), "estado": cal.estado(p["id"])}
+                            for p in app.bd.ler("select id, agenda_ocupado_url from profissionais where clinica_id=?", (c["id"],))}
+                return self._enviar(200, pg.equipe(c, tok, info, q.get("msg", ""), q.get("erro", ""), externas), extra=nocache)
             if caminho == "/painel/api":
                 return self._enviar(200, pg.painel_api(c, tok, n.listar_chaves(app.bd, c["id"]), base), extra=nocache)
             if caminho == "/painel/exportar":  # só leitura: o download não muda nada e não é legível por outra origem
@@ -700,8 +757,22 @@ def _a_servico(bd, c, f):
         preco = round(float(reais) * 100) if reais else None
     except ValueError:
         raise n.Erro(422, "preco_invalido", "preço inválido") from None
-    n.salvar_servico(bd, c["id"], {"nome": f.get("nome"), "duracao_min": f.get("duracao_min") or 30, "preco_centavos": preco})
+    try:
+        promo = round(float(str(f.get("promo") or "").replace(",", ".")) * 100) if str(f.get("promo") or "").strip() else None
+    except ValueError:
+        raise n.Erro(422, "preco_invalido", "preço da promoção inválido") from None
+    n.salvar_servico(bd, c["id"], {"nome": f.get("nome"), "duracao_min": f.get("duracao_min") or 30, "preco_centavos": preco, "promo_centavos": promo})
     return "Serviço salvo."
+
+
+def _a_pago(bd, c, f):
+    cb.marcar_pago(bd, c, _i(f.get("id"), 0))
+    return "Pagamento registrado."
+
+
+def _a_cobranca(bd, c, f):
+    cb.configurar(bd, c, {"pix_chave": f.get("pix_chave", ""), "promo_dias": f.get("promo_dias", "")})
+    return "Pix e promoção salvos."
 
 
 def _a_disponibilidade(bd, c, f):
@@ -724,6 +795,11 @@ def _a_whatsapp(bd, c, f):
     return "WhatsApp salvo."
 
 
+def _a_agenda_ocupado(bd, c, f):
+    n_lidos = cal.configurar_ocupado(bd, c, _i(f.get("profissional_id"), 0), f.get("url", ""))
+    return f"Agenda do Google ligada: {n_lidos} compromissos lidos." if f.get("url", "").strip() else "Agenda do Google desligada."
+
+
 def _a_revogar_chave(bd, c, f):
     n.revogar_chave(bd, c["id"], _i(f.get("id"), 0))
     return "Chave revogada."
@@ -731,11 +807,15 @@ def _a_revogar_chave(bd, c, f):
 
 ACOES = {"cancelar": _a_cancelar, "remarcar": _a_remarcar, "bloquear": _a_bloquear, "remover_bloqueio": _a_remover_bloqueio,
          "clinica": _a_clinica, "salvar_local": _a_local, "salvar_profissional": _a_profissional, "salvar_servico": _a_servico,
-         "disponibilidade": _a_disponibilidade, "criar_chave": _a_criar_chave, "revogar_chave": _a_revogar_chave, "whatsapp": _a_whatsapp}
+         "disponibilidade": _a_disponibilidade, "criar_chave": _a_criar_chave, "revogar_chave": _a_revogar_chave, "whatsapp": _a_whatsapp,
+         "pago": _a_pago, "cobranca": _a_cobranca, "agenda_ocupado": _a_agenda_ocupado}
 
 
 class Servidor(ThreadingHTTPServer):
     """Uma thread por conexão, com teto: passou de `max_conexoes`, a nova é derrubada em vez de empilhar thread."""
+    # Fila de conexões à espera do accept: o padrão do socketserver é 5, e com 25 pessoas chegando juntas o kernel derruba
+    # o excedente e o cliente só tenta de novo em 1 s (p95 de 1,1 s medido em 21/11, apps/factory/bin/medir-carga.py).
+    request_queue_size = 128
     daemon_threads = True
 
     def __init__(self, *a, max_conexoes: int = MAX_CONEXOES, **k):
@@ -790,6 +870,15 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["apagar"] and len(sys.argv) == 4 and sys.argv[3] == "--confirmo":
         mig.apagar_clinica(n.Banco(dados), sys.argv[2])
         print(f"{sys.argv[2]}: apagada (não tem volta; exporte antes)")
+    elif sys.argv[1:2] == ["cobranca"] and len(sys.argv) == 4:
+        # Pix, promoção e assinatura de uma clínica: app.py cobranca <slug> '{"pix_chave": "+55...", "promo_dias": "25-5", "assinatura": {...}}'
+        bd = n.Banco(dados)
+        cb.configurar(bd, n.clinica_por_slug(bd, sys.argv[2]), json.loads(sys.argv[3]))
+        print(json.dumps(n.info_publica(bd, n.clinica_por_slug(bd, sys.argv[2]))["clinica"], ensure_ascii=False))
+    elif sys.argv[1:2] == ["calendario"] and len(sys.argv) == 4:
+        # Agenda do dono no Google/Apple/Outlook: app.py calendario <slug> '{"email": "dono@gmail.com", "novo_link": true}' (imprime o link uma vez)
+        bd, a = n.Banco(dados), json.loads(sys.argv[3])
+        print(json.dumps(cal.configurar(bd, n.clinica_por_slug(bd, sys.argv[2]), a.get("email"), bool(a.get("novo_link")), os.environ.get("BASE_URL", "")), ensure_ascii=False))
     elif sys.argv[1:2] == ["backup"] and len(sys.argv) == 3:
         n.Banco(dados).copia_segura(sys.argv[2])
         print("backup em", sys.argv[2])
@@ -798,6 +887,11 @@ if __name__ == "__main__":
         if os.environ.get("DEMO", "") == "1":
             semear_demo(app.bd)
         threading.Thread(target=_rotina_backup, args=(app.bd, dados / "backups"), daemon=True).start()
+        cal.iniciar(app.bd)  # a agenda externa (Google) de cada profissional ocupa horário: leitura de fundo
         print("lembretes por WhatsApp:", "ligados (Evolution configurado)" if lem.iniciar(app.bd, os.environ.get("BASE_URL", "").rstrip("/")) else "desligados (sem EVOLUTION_URL/EVOLUTION_KEY/BASE_URL)", flush=True)
         print(f"agenda-clinica {VERSAO} em :{srv.server_address[1]} (dados em {dados})", flush=True)
+        # PID 1 num container ignora o SIGTERM se ninguém o tratar: o k8s esperava os 30 s de carência para matar o pod antigo,
+        # e como a troca é Recreate (SQLite num disco só), o site ficava fora do ar esse tempo todo a cada deploy (502 de 18/11).
+        signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
         srv.serve_forever()
+        print("agenda-clinica: parou (SIGTERM)", flush=True)

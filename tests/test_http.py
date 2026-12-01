@@ -223,6 +223,25 @@ def test_headers_de_seguranca_e_site_indexavel_mas_paciente_nao(srv):
     assert 'content="noindex"' in req(porta, "GET", f"/m/{ag['codigo']}")[1]
 
 
+def test_home_declara_index_follow_e_canonical_proprio_sem_abrir_o_painel(srv):
+    """Defeito medido em 06/11: a home saía sem meta robots nem canonical; o painel e o login têm de seguir noindex."""
+    porta, _ = srv
+    home = req(porta, "GET", "/")[1]
+    assert '<meta name="robots" content="index, follow">' in home
+    assert '<link rel="canonical" href="http://t.test/">' in home
+    assert '<link rel="canonical" href="http://t.test/barbearia">' in req(porta, "GET", "/barbearia")[1]  # cada nicho é canônico de si mesmo
+    assert 'content="noindex"' in req(porta, "GET", "/entrar")[1]
+    robots = req(porta, "GET", "/robots.txt")[1]
+    assert all(f"Disallow: {p}" in robots for p in ("/painel", "/api/", "/m/")) and "Sitemap: http://t.test/sitemap.xml" in robots
+
+
+def test_pagina_de_erro_do_cadastro_nao_e_indexavel_nem_tem_canonical(srv):
+    """O POST /criar que falha devolve a home com a mensagem: indexar isso duplicaria a home com texto de erro."""
+    porta, _ = srv
+    st, html, _ = req(porta, "POST", "/criar", form={"nome": "X", "email": "x@x.test", "senha": "curta"})
+    assert st == 422 and 'content="noindex"' in html and 'rel="canonical"' not in html and "index, follow" not in html
+
+
 def test_backup_diario_gera_copia_legivel_e_poda_as_antigas(tmp_path, bd, clinica):
     pasta = tmp_path / "bk"
     pasta.mkdir()
@@ -369,3 +388,63 @@ def test_heroi_declara_a_foto_depois_do_css_base_para_ela_valer(srv):
     porta, _ = srv
     _, html, _ = req(porta, "GET", "/c/demo")
     assert re.search(r"\.fundo\{background-image:url\(/static/fundos/[a-z-]+-m\.jpg\)\}", html)
+
+
+def test_link_da_agenda_pela_rede_entrega_text_calendar_e_token_errado_e_404(srv):
+    import calendario as cal
+    porta, a = srv
+    link = cal.configurar(a.bd, n.clinica_por_slug(a.bd, "demo"), novo_link=True, base="http://t.test")["link"]
+    caminho = link.removeprefix("http://t.test")
+    st, txt, r = req(porta, "GET", caminho)
+    assert st == 200 and r.getheader("Content-Type").startswith("text/calendar") and txt.startswith("BEGIN:VCALENDAR")
+    assert req(porta, "GET", caminho + "x")[0] == 404
+    assert req(porta, "GET", "/c/demo/agenda.ics")[0] == 404
+
+
+def test_sigterm_desliga_o_servidor_na_hora_em_vez_de_esperar_a_carencia_do_k8s(tmp_path):
+    """Como PID 1 no container, sem tratar SIGTERM o pod antigo só morria depois de 30 s, e o Recreate deixava o site fora do ar."""
+    import os
+    import signal as sg
+    import socket
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        porta = s.getsockname()[1]
+    app_py = Path(__file__).resolve().parents[1] / "app.py"
+    p = subprocess.Popen([sys.executable, str(app_py)], env={**os.environ, "PORT": str(porta), "DATA_DIR": str(tmp_path)},
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        for _ in range(100):
+            try:
+                if req(porta, "GET", "/health")[0] == 200:
+                    break
+            except OSError:
+                time.sleep(0.1)
+        p.send_signal(sg.SIGTERM)
+        assert p.wait(timeout=5) == 0, "saiu por sinal, não pelo desligamento limpo"
+        assert "parou (SIGTERM)" in p.stdout.read()
+    finally:
+        p.kill()
+
+
+# ---- Borda primeiro (26/11): o público vai para a borda por 60 s; o resto sempre se declara no-store ----
+def test_pagina_publica_da_clinica_fica_fora_da_borda_e_vai_ao_cluster_a_cada_visita(srv):
+    porta, _a = srv
+    for p in ["/", "/barbearia", "/docs", "/devs", "/protocolo", "/privacidade", "/creditos", "/c/demo"]:
+        st, _, r = req(porta, "GET", p)
+        assert st == 200, p
+        assert r.getheader("Cloudflare-CDN-Cache-Control") == "public, max-age=60", p
+        assert r.getheader("Cache-Control") == "no-cache", p  # o navegador sempre confere: o dono vê a edição na hora
+        assert r.getheader("Set-Cookie") is None, p
+
+
+def test_horarios_painel_conta_e_erro_sem_cache_control_caem_no_ttl_padrao_da_borda(srv):
+    porta, _a = srv
+    for p in ["/c/demo/agendar", "/c/demo/conta", "/painel", "/entrar", "/c/nao-existe", "/api/v1/clinicas/demo", "/robots.txt"]:
+        _st, _, r = req(porta, "GET", p)
+        assert r.getheader("Cloudflare-CDN-Cache-Control") is None, p
+        cc = r.getheader("Cache-Control") or ""
+        assert "no-store" in cc or "private" in cc, (p, cc)

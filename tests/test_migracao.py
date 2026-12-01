@@ -150,7 +150,7 @@ def test_download_do_painel_exige_login_e_sai_como_arquivo(srv):
 def test_pagina_para_devs_tem_o_link_do_git_o_caminho_de_migracao_e_entra_no_sitemap(srv):
     porta, _ = srv
     st, html, _ = req(porta, "GET", "/devs")
-    assert st == 200 and ap.REPO_URL in html and "app.py importar" in html and "/api/v1/exportar" in html and "MIT" in html
+    assert st == 200 and ap.REPO_URL in html and "app.py importar" in html and "/api/v1/exportar" in html and "AGPL-3.0" in html
     assert "/devs</loc>" in req(porta, "GET", "/sitemap.xml")[1] and 'href="/devs"' in req(porta, "GET", "/")[1]
 
 

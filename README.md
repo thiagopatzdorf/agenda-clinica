@@ -1,8 +1,8 @@
 # agenda-clinica
 
-<!-- resumo: Site de clínica com agendamento online grátis e de código aberto (MIT): vários profissionais e locais, painel com login para bloquear agenda, cancelar e remarcar, API REST e servidor MCP para agentes; Python stdlib + SQLite, roda no k3s. -->
+<!-- resumo: Site de clínica com agendamento online grátis e de código aberto (AGPL-3.0): vários profissionais e locais, painel com login para bloquear agenda, cancelar e remarcar, API REST e servidor MCP para agentes; Python stdlib + SQLite, roda no k3s. -->
 
-Site de clínica + agendamento online. Grátis, código aberto (MIT), sem dependências (só a biblioteca padrão do Python 3.12 e SQLite).
+Site de clínica + agendamento online. Grátis, código aberto (AGPL-3.0), sem dependências (só a biblioteca padrão do Python 3.12 e SQLite).
 Nasceu de um pedido real: *duas profissionais, dois locais, painel com login para gerenciar horários, bloquear agenda, cancelar e remarcar consultas*.
 
 | | |
@@ -12,7 +12,7 @@ Nasceu de um pedido real: *duas profissionais, dois locais, painel com login par
 | **Rodar** | `DATA_DIR=./data DEMO=1 python3 app.py` e abra http://localhost:8080 |
 | **Testar** | `python3 -m pytest -q tests` |
 | **Imagem** | `docker build -t agenda-clinica . && docker run -p 8080:8080 -v agenda:/data agenda-clinica` |
-| **Kubernetes** | um Deployment com 1 réplica, `DATA_DIR` num volume (PVC) e a imagem do `Dockerfile`; sem dependência externa |
+| **Cluster** | namespace `sistemas` do k3s `fabrica` (manifests em `infra/k8s/apps/sistemas/agenda-clinica/`, branch `k8s/integracao`) |
 
 ## Como usar (do zero ao ar)
 
@@ -42,6 +42,26 @@ Backup: `python3 app.py backup <arquivo>`. Tirar uma página do índice de busca
 - **Sem choque de horário**: a checagem e a gravação acontecem na mesma transação (`BEGIN IMMEDIATE`); há teste com 8 pedidos simultâneos para o mesmo horário.
 - **Visual imersivo**: fotos de fundo do **Unsplash** e do **Pexels** (uso livre), **servidas do nosso domínio** (`/static/fundos/`, sem hotlink: nenhum terceiro vê o acesso do paciente), com crédito em cada página e em `/creditos`. Cada clínica ganha uma foto estável pelo endereço dela. O painel fica limpo, sem foto. Trocar ou somar foto = um `.jpg` em `static/fundos/`, a entrada em `static/creditos.json` e o nome em `POOL` (`paginas.py`); um teste falha se faltar o arquivo ou o crédito.
 - **LGPD**: guarda só nome, telefone e e-mail opcional; consentimento explícito; nenhum dado clínico; sem rastreadores.
+
+## Cobrança e conta do cliente (Pix, promoção, assinatura)
+
+Pedido do Samukka Studio (17/11/2026). Tudo é dado da clínica; nada por nicho.
+
+- **Preço do dia:** cada serviço tem `preco_centavos` e, opcional, `promo_centavos`; a clínica define `promo_dias` (`25-5` = do dia 25 ao dia 5 do mês seguinte). O agendamento grava o valor do dia em `valor_centavos`.
+- **Pix direto na chave** (`pix_chave`, sem gateway e sem taxa): a página do agendamento, o e-mail e a conta mostram o Pix copia-e-cola com o valor e o código do agendamento como identificador. `pix.py` é cópia fiel do `apps/sistemas/funil-aberto/pix.py` (teste compara os bytes). Pix estático não avisa quem pagou: o agendamento nasce `pix_pendente` e o dono clica **Recebido** no painel.
+- **Assinatura no cartão** (`assinatura`: `{"nome","preco_centavos","por_semana","servicos":[ids],"link"}`): o link é um link mensal do **Genesis Pagar** (Stripe da Genesis, que repassa ao dono). O assinante ativo (`acesso` no `GET /api/assinaturas?email=` do Genesis Pagar, pelo mesmo link) tem `por_semana` serviços da lista por semana com `pagamento=assinatura`; o seguinte é cobrado normal. Sem `GENESIS_PAGAR_URL`/`GENESIS_PAGAR_TOKEN` ninguém é assinante (falha fechada).
+- **Conta do cliente sem senha** em `/c/<endereço>/conta`: o e-mail recebe um link de uso único (30 min) que confirma o endereço e abre a conta (cookie só em `/c/<endereço>`, 30 dias): histórico de horários, valor, pagamento e o Pix pendente. Quem agenda com e-mail recebe a confirmação com o link da conta.
+- **E-mail** pelo Resend (`RESEND_API_KEY`, remetente `EMAIL_REMETENTE`); sem a chave nada sai e a tabela `emails` registra `simulado`.
+- Configurar: no painel (Equipe → "Pix e promoção"; preço promocional no serviço) ou `python3 app.py cobranca <endereço> '{"pix_chave":"+55...","promo_dias":"25-5","assinatura":{...}}'`.
+
+## Agenda do dono no Google, Apple ou Outlook
+
+Pedido do Samukka Studio (18/11/2026: "eu uso agenda do google"). Sem senha do Google e sem permissão de conta (`calendario.py`):
+
+- **Convite por e-mail**: com `agenda_email` configurado, cada agendamento, remarcação e cancelamento manda um convite iCalendar (`convite.ics`, `METHOD:REQUEST`/`CANCEL`) para esse e-mail. O mesmo `UID` com `SEQUENCE` maior move o evento; o cancelamento o tira. Falha no e-mail nunca desfaz o horário.
+- **Link de assinatura** `/c/<slug>/agenda.ics?t=<token>` (Google Agenda: "Outras agendas" → "Do URL"): de 60 dias atrás a 1 ano à frente, relido pelo Google a cada poucas horas, repõe o que um e-mail perdido não trouxe. Leva nome e telefone de cliente: é segredo do dono. O banco guarda só o hash; gerar outro derruba o anterior. Token errado é 404.
+- **O caminho de volta**: o que o profissional marca à mão na agenda dele (cliente do WhatsApp, folga) some dos horários livres do site. No painel, Equipe → profissional → "Agenda do Google": colar o **endereço secreto em formato iCal** (Google, Outlook ou iCloud; só esses hosts, o servidor não busca endereço qualquer). Leitura de fundo a cada 3 min; a transação que grava o horário só lê o cache. Rede caída mantém a última leitura boa. Ignora o que nasceu aqui (`UID ...@agenda-clinica`), cancelado e marcado como "livre". Repetição diária e semanal é expandida; mensal e anual ficam só na 1ª ocorrência (limite declarado). O endereço nunca volta à tela nem ao público.
+- Configurar: `BASE_URL=... python app.py calendario <slug> '{"email": "dono@gmail.com", "novo_link": true}'` (imprime o link uma vez). `{"email": ""}` desliga os convites. Nada disso vai no `exportar`.
 
 ## Para agentes (API e MCP)
 
@@ -77,7 +97,7 @@ O mesmo motor atende outros tipos de negócio com hora marcada. O que muda por n
 
 ## Para devs: rodar no seu servidor, migrar e gerenciar
 
-A página `/devs` do serviço resume isto. Código MIT, Python 3.12 e SQLite, nada externo.
+A página `/devs` do serviço resume isto. Código AGPL-3.0, Python 3.12 e SQLite, nada externo.
 
 - **Rodar:** `docker compose up -d` (arquivo `docker-compose.yml` aqui) ou `python3 app.py`. Os dados são um arquivo SQLite em `DATA_DIR`; `python3 app.py backup arquivo.db` copia com o serviço no ar.
 - **Migrar de um servidor para outro:** no servidor de origem, `python3 app.py exportar <slug> [--com-pacientes] > clinica.json` (ou, pela API, `GET /api/v1/exportar?com_pacientes=true` com chave de leitura; ou no painel, "Agentes e API → Levar seus dados"). No destino: `AGENDA_EMAIL=... AGENDA_SENHA=... python3 app.py importar clinica.json`. O arquivo é versionado (`agenda-clinica/1`) e **nunca leva senha, chaves, sessões nem a instância do WhatsApp**; o login novo é o que você define ao importar, e o WhatsApp não é ligado. Com pacientes, o código de cada consulta vai junto e os links `/m/<código>` continuam valendo. Arquivo com defeito: nada é importado (desfaz tudo). Código de consulta que já existe no destino é pulado, nunca sobrescrito.
@@ -118,3 +138,11 @@ Configuração do servidor (o operador): `EVOLUTION_URL`, `EVOLUTION_KEY` (só n
 
 `nucleo.py` regras e SQL · `ops.py` operações (REST+MCP+OpenAPI) · `paginas.py` HTML · `app.py` servidor, painel, MCP · `tests/` (nome do teste = a falha que ele impede).
 Contribuições são bem-vindas: abra uma issue com o caso real.
+
+## Licença e preços
+
+**AGPL-3.0-only ou licença comercial**, desde 01/12/2026 ([LICENCA.md](LICENCA.md)). As versões publicadas até essa data
+continuam MIT. Pela AGPL: use, mude e venda, mas quem oferece o agenda-clinica como serviço pela rede entrega o código-fonte
+com as mudanças. Produto fechado, SaaS sem abrir o código ou revenda: licença comercial. Referência: R$ 150/mês
+(R$ 290 com a sua marca), suporte R$ 100/mês, suporte com SLA R$ 150/mês, implantação de R$ 1.000 a R$ 5.000.
+Contratar: comercial@genesisinnovation.io.
